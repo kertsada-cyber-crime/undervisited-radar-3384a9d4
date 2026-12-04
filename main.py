@@ -1,25 +1,26 @@
 """Undervisited Radar: rank the Roblox games most likely to break out.
 
-Reads one snapshot per file from MAKEFUN_INPUT_DIR and writes
-{"ranked": [...]} answers to MAKEFUN_OUTPUT_DIR. Python 3.13, stdlib only,
-deterministic, no network.
+For each case the program reads one snapshot from MAKEFUN_INPUT_DIR
+and writes {"ranked": [...]} to MAKEFUN_OUTPUT_DIR. Python 3.13,
+standard library only, deterministic, no network.
 
-Method (fitted offline on the 12 public practice snapshots):
-  * per-game features capture steady exponential growth (log-linear slope
-    and its fit quality), recent momentum, a 30-day projection of daily
-    visits under that growth with a small daily decay, quality signals
-    (favorites share, session length), age, and a penalty for one-day
-    spikes (a single huge day that fades is the classic false breakout);
-  * an ensemble of gradient-boosted depth-2 trees and a logistic
-    regression, combined by rank average, scores every eligible game
-    (visits < 25,000). The stored weights live in model.json;
-  * the number of picks (0-10) is chosen to maximise the expected score
-    under the model's probabilities, because extra wrong picks dilute
-    the score through its denominator;
-  * a platform gate spots weeks where nothing broke out: when the whole
-    platform is flat (total visits, last-3-days vs first-3-days, and the
-    median growth of big established games all stay low), the answer is
-    the empty list -- the only answer that passes such a week.
+How it picks, in brief (fitted offline on the 12 public practice
+snapshots; the fitted weights live in model.json):
+  * per eligible game (visits < 25,000) it builds features from the 14
+    daily counts: a log-linear growth slope and how well that line
+    fits, recent momentum, a 30-day projection of daily visits under
+    that growth damped 3% a day, quality signals (favorites share,
+    session length), age, and a penalty for one-day spikes -- a single
+    huge day that fades is the classic false breakout;
+  * two models score every game -- gradient-boosted depth-2 trees and
+    a logistic regression -- combined by rank average;
+  * the number of picks (0-10) maximises the expected score under the
+    calibrated probabilities, because extra wrong picks dilute the
+    score through its denominator;
+  * a platform gate spots weeks where nothing broke out: when total
+    platform visits, last-3-days vs first-3-days, and the median
+    growth of big established games are all low, the answer is the
+    empty list -- the only answer that passes such a week.
 """
 import json
 import math
@@ -27,23 +28,26 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WEIGHTS = [1.0 / math.log2(i + 1) for i in range(1, 11)]
+# Score weights: a pick at rank i (1-based) earns 1/log2(i+1).
+RANKS = [1.0 / math.log2(i + 1) for i in range(1, 11)]
 
 
-def _clip(x, lo, hi):
+def clip(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
 
-def _median(vals):
-    s = sorted(vals)
-    m = len(s)
-    if m == 0:
+def median(vals):
+    ordered = sorted(vals)
+    n = len(ordered)
+    if n == 0:
         return 0.0
-    return s[m // 2] if m % 2 else 0.5 * (s[m // 2 - 1] + s[m // 2])
+    if n % 2:
+        return ordered[n // 2]
+    return 0.5 * (ordered[n // 2 - 1] + ordered[n // 2])
 
 
-def _loglin(xs, ys):
-    """Slope and R^2 of log(y) regressed on x; empty for < 2 points."""
+def log_fit(xs, ys):
+    """Slope and R^2 of log(y) regressed on x; (0, 0) for < 2 points."""
     n = len(xs)
     if n < 2:
         return 0.0, 0.0
@@ -55,13 +59,13 @@ def _loglin(xs, ys):
     sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
     slope = sxy / sxx
     inter = my - slope * mx
-    tot = sum((y - my) ** 2 for y in ys)
-    res = sum((y - (inter + slope * x)) ** 2 for x, y in zip(xs, ys))
-    r2 = 1.0 - res / tot if tot > 0 else 0.0
+    total = sum((y - my) ** 2 for y in ys)
+    resid = sum((y - (inter + slope * x)) ** 2 for x, y in zip(xs, ys))
+    r2 = 1.0 - resid / total if total > 0 else 0.0
     return slope, max(0.0, min(1.0, r2))
 
 
-def features(game):
+def game_features(game):
     daily = [float(v) for v in game.get("daily_visits") or []]
     if not daily:
         daily = [0.0]
@@ -76,14 +80,14 @@ def features(game):
     first_half = sum(daily[:half])
     second_half = sum(daily[half:])
     nz = [(i, v) for i, v in enumerate(daily) if v > 0]
-    slope, r2 = _loglin([i for i, _ in nz],
+    slope, r2 = log_fit([i for i, _ in nz],
                         [math.log(v) for _, v in nz])
     tail = nz[-7:]
-    slope7, _ = _loglin([i for i, _ in tail],
+    slope7, _ = log_fit([i for i, _ in tail],
                         [math.log(v) for _, v in tail])
-    slope = _clip(slope, -0.35, 0.45)
-    slope7 = _clip(slope7, -0.35, 0.45)
-    med = _median([v for _, v in nz])
+    slope = clip(slope, -0.35, 0.45)
+    slope7 = clip(slope7, -0.35, 0.45)
+    med = median([v for _, v in nz])
     # Projected visits over the next 30 days: today's daily rate grown
     # at the fitted slope, damped 3% a day so runaway growth stays sane.
     growth = math.exp(slope) * 0.97
@@ -94,7 +98,7 @@ def features(game):
         term *= growth
     lfav = math.log10(fav / max(visits, 1.0) + 0.002)
     return [
-        math.log10(last3 + 1.0),                    # lv
+        math.log10(last3 + 1.0),                    # level
         slope,
         slope7,
         math.log((last3 + 1.0) / (prev3 + 1.0)),    # recent momentum
@@ -136,7 +140,7 @@ def platform_stats(games):
             big_ratios.append(b / a)
     plat = tot_w2 / tot_w1 if tot_w1 > 0 else 1.0
     l3f3 = tot_last3 / tot_first3 if tot_first3 > 0 else 1.0
-    med_big = _median(big_ratios) if big_ratios else 1.0
+    med_big = median(big_ratios) if big_ratios else 1.0
     return plat, l3f3, med_big
 
 
@@ -146,20 +150,20 @@ def empty_week(games, gate):
             and med_big < gate["med_big"])
 
 
-def _sigmoid(x):
+def sigmoid(x):
     if x >= 0:
         return 1.0 / (1.0 + math.exp(-x)) if x < 700 else 1.0
     e = math.exp(x)
     return e / (1.0 + e)
 
 
-def _tree_value(node, row):
+def tree_value(node, row):
     while "v" not in node:
         node = node["l"] if row[node["f"]] <= node["t"] else node["r"]
     return node["v"]
 
 
-def _rank_norm(vals):
+def rank_norm(vals):
     order = sorted(range(len(vals)), key=lambda i: vals[i])
     ranks = [0.0] * len(vals)
     for pos, i in enumerate(order):
@@ -167,8 +171,8 @@ def _rank_norm(vals):
     return ranks
 
 
-def _best_k(probs_sorted):
-    """k in 0..10 maximising expected score; denominator uses the
+def best_k(probs_sorted):
+    """k in 0..10 maximising expected score; the denominator uses the
     expected breakout count lambda = sum(probs)."""
     lam = float(sum(probs_sorted))
     best_k, best_score = 0, 0.0
@@ -176,12 +180,12 @@ def _best_k(probs_sorted):
         m = max(float(k), lam)
         whole = int(math.floor(m))
         frac = m - whole
-        denom = sum(WEIGHTS[:whole])
+        denom = sum(RANKS[:whole])
         if whole < 10:
-            denom += frac * WEIGHTS[whole]
+            denom += frac * RANKS[whole]
         if denom <= 0:
             continue
-        numer = sum(probs_sorted[i] * WEIGHTS[i] for i in range(k))
+        numer = sum(probs_sorted[i] * RANKS[i] for i in range(k))
         score = numer / denom
         if score > best_score + 1e-12:
             best_score, best_k = score, k
@@ -193,7 +197,7 @@ def rank_snapshot(snapshot, model):
     eligible = [g for g in games if float(g.get("visits") or 0) < 25000]
     if not eligible:
         return []
-    rows = [features(g) for g in eligible]
+    rows = [game_features(g) for g in eligible]
     ids = [str(g["id"]) for g in eligible]
     gbm = model["gbm"]
     lr = model["lr"]
@@ -201,21 +205,21 @@ def rank_snapshot(snapshot, model):
     for row in rows:
         logit = gbm["base"]
         for tree in gbm["trees"]:
-            logit += gbm["lr"] * _tree_value(tree, row)
-        p_gbm.append(_sigmoid(logit))
+            logit += gbm["lr"] * tree_value(tree, row)
+        p_gbm.append(sigmoid(logit))
         z = lr["b"]
         for j, w in enumerate(lr["w"]):
             z += w * (row[j] - lr["mean"][j]) / lr["std"][j]
-        p_lr.append(_sigmoid(z))
+        p_lr.append(sigmoid(z))
     ens_rank = [0.5 * a + 0.5 * b for a, b in
-                zip(_rank_norm(p_gbm), _rank_norm(p_lr))]
+                zip(rank_norm(p_gbm), rank_norm(p_lr))]
     platt = model["platt"]
     probs = []
     for a, b in zip(p_gbm, p_lr):
         p = 0.5 * a + 0.5 * b
         p = min(max(p, 1e-6), 1.0 - 1e-6)
         logit = math.log(p / (1.0 - p))
-        probs.append(_sigmoid(platt["a"] + platt["b"] * logit))
+        probs.append(sigmoid(platt["a"] + platt["b"] * logit))
     order = sorted(range(len(ids)), key=lambda i: (-ens_rank[i], ids[i]))
     if len(games) < 20:
         # Tiny snapshots (e.g. the 2-game brief example): the platform
@@ -224,7 +228,7 @@ def rank_snapshot(snapshot, model):
         return [ids[order[0]]] if probs[order[0]] >= 0.10 else []
     if empty_week(games, model["gate"]):
         return []
-    k = _best_k([probs[i] for i in order])
+    k = best_k([probs[i] for i in order])
     return [ids[i] for i in order[:k]]
 
 
