@@ -287,8 +287,8 @@ def main(argv):
         in_path, out_path = argv[1], argv[2]
         pairs = [(in_path, out_path)]
     else:
-        in_dir = "/input"
-        out_dir = "/output"
+        in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
+        out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
         names = sorted(f for f in os.listdir(in_dir) if f.endswith(".in"))
         pairs = [(os.path.join(in_dir, nm),
                   os.path.join(out_dir, nm[:-3] + ".out")) for nm in names]
