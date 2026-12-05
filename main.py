@@ -67,6 +67,10 @@ def log_fit(xs, ys):
 
 def game_features(game):
     daily = [float(v) for v in game.get("daily_visits") or []]
+    # Hidden snapshots may carry a longer series than the 14 practice
+    # days; only the most recent 14 days feed the features, so the
+    # slope / momentum window stays the one the model was fitted on.
+    daily = daily[-14:]
     if not daily:
         daily = [0.0]
     n = len(daily)
@@ -204,7 +208,11 @@ def best_k(probs_sorted):
 
 def rank_snapshot(snapshot, model):
     games = snapshot.get("games") or []
-    eligible = [g for g in games if float(g.get("visits") or 0) < 25000]
+    # Skip malformed records with no id: ranking them is impossible
+    # and a missing key would crash the whole snapshot.
+    eligible = [g for g in games
+                if g.get("id") is not None
+                and float(g.get("visits") or 0) < 25000]
     if not eligible:
         return []
     rows = [game_features(g) for g in eligible]
