@@ -1,44 +1,49 @@
-# Undervisited Radar
+# Undervisited Radar — Rank the Next Roblox Breakout
 
-[![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/kertsada-cyber-crime/undervisited-radar-3384a9d4/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/kertsada-cyber-crime/undervisited-radar-3384a9d4/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![Competition](https://make.fun/c/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/badge/competition)](https://make.fun/c/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![Rank](https://make.fun/c/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/badge/rank)](https://make.fun/c/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![Reward](https://make.fun/c/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/badge/reward)](https://make.fun/c/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 
-Entry for the make.fun bounty
-[Undervisited Radar: Rank the Next Roblox Breakout](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-(`u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4`).
-
-## What it does
-
-Reads one Roblox snapshot (JSON, `{"snapshot_date": ..., "games": [...]}`)
-from `MAKEFUN_INPUT_DIR/<id>.in` and writes `{"ranked": [...]}` — at most
-10 eligible games (`visits < 25,000`) most likely to pass 100,000 visits
-within the next 30 days — to `MAKEFUN_OUTPUT_DIR/<id>.out`.
+Offline program that reads one snapshot of Roblox game records and writes a
+ranked shortlist of the games under 25,000 total visits most likely to pass
+100,000 visits within the next 30 days.
 
 ## How it works
 
-For every eligible game it builds trend and quality features from the 14
-daily visit counts: a log-linear growth slope and its fit quality, recent
-momentum, a 30-day projection of daily visits under that growth (damped
-3% a day), favorites share, session length, age, and a penalty for
-one-day spikes (a single huge day that fades is the classic false
-breakout). Two models fitted offline on the 12 public practice snapshots
-score each game — gradient-boosted depth-2 trees and a logistic
-regression — combined by rank average; the fitted weights are the text
-data file `model.json`.
+1. **Features** — from each game's 14-day visit series: projected 30-day
+   gain from its log-linear growth slope (damped 3% a day), log of last-3-day
+   visits, slope and 7-day slope, recent-vs-previous growth, week-2/week-1
+   ratio, favorites ratio, session length, age, spike penalty (max/median
+   daily visits), fit consistency (R²), total visits, nonzero-day share, and
+   last-day visits.
+2. **Model** — a 50/50 rank-average ensemble of a gradient-boosted tree
+   model (100 depth-2 trees) and a logistic regression with interactions,
+   fitted on the 12 public practice snapshots and stored in `model.json`.
+3. **Calibration** — Platt scaling fitted on grouped out-of-fold scores, so
+   the probabilities mean what they say.
+4. **Adaptive picks** — the number of picks (0–10) maximises the expected
+   score; weak picks below a confidence floor are dropped. In a tiny
+   snapshot (<20 games) only one strong top pick is ever listed.
+5. **Empty-week gate** — when the whole platform's week-over-week ratios
+   (all games, recent days, big games, eligible games) all sit below their
+   thresholds, the week looks like one where nothing breaks out, so the
+   answer is an empty list.
 
-The number of picks (0–10) is chosen to maximise the expected score
-under the model probabilities, since extra wrong picks dilute the score
-through its denominator. A platform gate spots weeks where nothing broke
-out: when total platform visits, last-3-days vs first-3-days, and the
-median growth of big established games are all low, the answer is the
-empty list — the only answer that passes such a week.
+Names, creators, ids and dates carry no signal and are never used. No
+network, no randomness, deterministic, ~0.1 s per case.
 
-## Running
+## Run
 
 ```sh
-python3.13 main.py
+MAKEFUN_INPUT_DIR=/input MAKEFUN_OUTPUT_DIR=/output python3 main.py
 ```
 
-Python 3.13 standard library only, deterministic, no network, well under
-the 2-second cap per case (about 0.1 s on the practice snapshots).
+Reads `<id>.in` from the input directory and writes `<id>.out`
+(`{"ranked": [...]}`) to the output directory.
+
+## Files
+
+- `main.py` — the entry (Python 3.13, standard library only).
+- `model.json` — fitted weights: boosted trees, logistic regression, Platt
+  calibration (one compact JSON line).
+- `LICENSE` — MIT.
