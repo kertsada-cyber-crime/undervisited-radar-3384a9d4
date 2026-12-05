@@ -125,6 +125,7 @@ def game_features(game):
 def platform_stats(games):
     tot_w1 = tot_w2 = tot_first3 = tot_last3 = 0.0
     big_ratios = []
+    elig_ratios = []
     for g in games:
         d = [float(v) for v in (g.get("daily_visits") or [])]
         if not d:
@@ -138,16 +139,25 @@ def platform_stats(games):
         tot_last3 += sum(d[-3:])
         if float(g.get("visits") or 0) >= 25000 and a > 0:
             big_ratios.append(b / a)
+        if float(g.get("visits") or 0) < 25000 and a > 0:
+            elig_ratios.append(b / a)
     plat = tot_w2 / tot_w1 if tot_w1 > 0 else 1.0
     l3f3 = tot_last3 / tot_first3 if tot_first3 > 0 else 1.0
     med_big = median(big_ratios) if big_ratios else 1.0
-    return plat, l3f3, med_big
+    med_elig = median(elig_ratios) if elig_ratios else 1.0
+    return plat, l3f3, med_big, med_elig
 
 
 def empty_week(games, gate):
-    plat, l3f3, med_big = platform_stats(games)
+    # A week counts as empty only when all four platform signals are
+    # low. The fourth signal -- median week2/week1 growth of the
+    # eligible games themselves -- separates cleanly in practice
+    # (empty weeks 0.88-0.93, breakout weeks >= 0.97), so a breakout
+    # week can no longer slip through on the big-games signal alone.
+    plat, l3f3, med_big, med_elig = platform_stats(games)
     return (plat < gate["plat"] and l3f3 < gate["l3f3"]
-            and med_big < gate["med_big"])
+            and med_big < gate["med_big"]
+            and med_elig < gate["med_elig"])
 
 
 def sigmoid(x):
@@ -229,7 +239,17 @@ def rank_snapshot(snapshot, model):
     if empty_week(games, model["gate"]):
         return []
     k = best_k([probs[i] for i in order])
-    return [ids[i] for i in order[:k]]
+    picks = [ids[i] for i in order[:k]]
+    # Confidence floor: a pick the model barely believes in dilutes
+    # the score more than it can ever add, especially in quiet weeks
+    # (p01/p02: 2 breakouts, several near-zero-probability picks).
+    # Drop picks under the floor, but never drop the top pick when
+    # the model is at all confident about it.
+    floor = model.get("min_pick_prob", 0.03)
+    kept = [ids[i] for i in order[:k] if probs[i] >= floor]
+    if kept:
+        return kept
+    return picks[:1] if k and probs[order[0]] >= 0.10 else []
 
 
 def main():
